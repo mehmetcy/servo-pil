@@ -1,5 +1,13 @@
 #include "app.h"
 
+#include <string.h>
+
+#include "control.h"
+
+#define CONTROL_REQUEST_SIZE 8U
+
+_Static_assert(sizeof(float) == 4U, "float must be 32 bits");
+
 static uint8_t put_u16(uint8_t *out, uint8_t pos, uint16_t v)
 {
     out[pos] = (uint8_t)(v & 0xFFU);
@@ -34,6 +42,20 @@ static void put_nack(const frame_t *req, uint8_t reason, frame_t *resp)
     resp->payload[1] = reason;
 }
 
+/* memcpy: the payload is not aligned, and the Cortex-M0 faults on unaligned access. */
+static void put_control(const frame_t *req, frame_t *resp)
+{
+    float ref;
+    float measured;
+
+    (void)memcpy(&ref, &req->payload[0], sizeof ref);
+    (void)memcpy(&measured, &req->payload[4], sizeof measured);
+
+    float u = control_step(ref, measured);
+    (void)memcpy(&resp->payload[0], &u, sizeof u);
+    resp->len = (uint8_t)sizeof u;
+}
+
 bool app_handle(const frame_t *req, const app_status_t *status, frame_t *resp)
 {
     bool reset_stats = false;
@@ -59,6 +81,13 @@ bool app_handle(const frame_t *req, const app_status_t *status, frame_t *resp)
     case MSG_RESET_STATS:
         if (req->len == 0U) {
             reset_stats = true;
+        } else {
+            put_nack(req, NACK_BAD_LENGTH, resp);
+        }
+        break;
+    case MSG_CONTROL_STEP:
+        if (req->len == CONTROL_REQUEST_SIZE) {
+            put_control(req, resp);
         } else {
             put_nack(req, NACK_BAD_LENGTH, resp);
         }

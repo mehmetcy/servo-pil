@@ -4,7 +4,7 @@ HOSTCC ?= gcc
 PYTHON ?= python
 OPENOCD ?= "$(subst \,/,$(USERPROFILE))/.platformio/packages/tool-openocd/bin/openocd"
 
-PORTABLE := src/crc16.c src/frame.c src/app.c
+PORTABLE := src/crc16.c src/frame.c src/control.c src/app.c
 FW_SRC   := src/main.c src/board.c src/tick.c src/uart.c $(PORTABLE)
 STARTUP  := third_party/cmsis/startup_stm32f070xb.s
 LDSCRIPT := linker/stm32f070rb.ld

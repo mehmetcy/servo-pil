@@ -1,8 +1,10 @@
 /* Unit tests that run on the PC. Requirement IDs: docs/requirements.md */
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "app.h"
+#include "control.h"
 #include "crc16.h"
 #include "frame.h"
 
@@ -200,6 +202,7 @@ static void test_app_nack(void)
         {0x55, 0, NACK_UNKNOWN_TYPE},
         {MSG_GET_STATUS, 1, NACK_BAD_LENGTH},
         {MSG_RESET_STATS, 1, NACK_BAD_LENGTH},
+        {MSG_CONTROL_STEP, 7, NACK_BAD_LENGTH},
     };
     app_status_t st = {0};
 
@@ -211,6 +214,34 @@ static void test_app_nack(void)
         CHECK(resp.type == MSG_NACK && resp.seq == 7 && resp.len == 2);
         CHECK(resp.payload[0] == cases[i][0] && resp.payload[1] == cases[i][2]);
     }
+}
+
+/* SRV-004 */
+static void test_control_limits(void)
+{
+    CHECK(control_step(0.1F, 0.0F) == CONTROL_KP * 0.1F);
+    CHECK(control_step(0.0F, 0.1F) == CONTROL_KP * -0.1F);
+    CHECK(control_step(1.0F, 0.0F) == CONTROL_VMAX);
+    CHECK(control_step(0.0F, 1.0F) == -CONTROL_VMAX);
+    CHECK(control_step(INFINITY, 0.0F) == CONTROL_VMAX);
+    CHECK(control_step(0.0F, INFINITY) == -CONTROL_VMAX);
+    CHECK(control_step(NAN, 0.0F) == 0.0F);
+    CHECK(control_step(INFINITY, INFINITY) == 0.0F);
+}
+
+static void test_app_control_step(void)
+{
+    const float in[2] = {0.05F, 0.02F};
+    app_status_t st = {0};
+    frame_t req = make_frame(MSG_CONTROL_STEP, 8);
+    frame_t resp;
+    float u;
+
+    memcpy(req.payload, in, sizeof in);
+    CHECK(!app_handle(&req, &st, &resp));
+    CHECK(resp.type == 0x84 && resp.len == 4);
+    memcpy(&u, resp.payload, sizeof u);
+    CHECK(u == control_step(in[0], in[1]));
 }
 
 int main(void)
@@ -227,6 +258,8 @@ int main(void)
     test_app_status();
     test_app_reset();
     test_app_nack();
+    test_control_limits();
+    test_app_control_step();
 
     printf("%d checks, %d failures\n", checks, failures);
     return (failures == 0) ? 0 : 1;

@@ -6,12 +6,13 @@
 
 #include "frame.h"
 
-#define APP_VERSION       1U
+#define APP_VERSION       2U
 #define APP_STATUS_SIZE   20U
 
 #define MSG_PING          0x01U
 #define MSG_GET_STATUS    0x02U
 #define MSG_RESET_STATS   0x03U
+#define MSG_CONTROL_STEP  0x04U /* ref, angle [rad] -> voltage [V], float32 */
 #define MSG_RESPONSE_FLAG 0x80U
 #define MSG_NACK          0xFFU
 

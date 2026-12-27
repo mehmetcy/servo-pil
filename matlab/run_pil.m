@@ -1,0 +1,67 @@
+function run_pil(portName)
+%RUN_PIL Close the loop: motor model in MATLAB, controller on the board.
+%   run_pil("COM10") applies a 10 degree step and then a load torque, and
+%   compares the board with the same loop computed entirely in MATLAB.
+
+assert(ServoLink.crc16(uint8('123456789')) == 0x29B1)
+
+p = servo_params();
+[~, ~, Ad, Bd] = servo_model(p);
+n    = 500;                              % 0.5 s of simulated time
+t    = (0:n-1) * p.Ts;
+ref  = deg2rad(10) * (t >= 0.01);
+load_torque = 0.5 * (t >= 0.25);         % at the surface [N*m]
+
+link = ServoLink(portName);
+tic
+[theta, u] = simulate(@(r, y) link.controlStep(r, y));
+elapsed = toc;
+[theta_pc, u_pc] = simulate(@(r, y) controller_step(r, y, p));
+
+%% Results
+deg    = rad2deg(theta);
+before = t >= 0.01 & t < 0.25;
+over   = max(deg(before)) - 10;
+last_outside = find(before & abs(deg - 10) > 0.2, 1, 'last');
+settle = t(last_outside + 1) - 0.01;
+error_ss = 10 - deg(end);
+diff_u = max(abs(u - u_pc));
+
+fprintf('PIL: %d steps, %.1f ms per step (simulated period: %g ms)\n', n, 1e3*elapsed/n, 1e3*p.Ts)
+report('SRV-001', over <= 0.5,          sprintf('overshoot %.2f%%', 10*max(over, 0)))
+report('SRV-002', settle <= 0.2,        sprintf('settling time %.0f ms', 1e3*settle))
+report('SRV-003', abs(error_ss) <= 0.1, sprintf('steady-state error under load %.2f deg', error_ss))
+report('SRV-004', max(abs(u)) <= p.Vmax, sprintf('largest command %.2f V', max(abs(u))))
+report('SRV-006', diff_u <= 1e-4*p.Vmax, sprintf('board vs MATLAB: %.2g V', diff_u))
+
+fig = figure('Visible', 'off', 'Position', [0 0 1000 650]);
+tiledlayout(2, 1)
+nexttile
+plot(1e3*t, rad2deg(ref), 'k:', 1e3*t, deg, 'b', 1e3*t, rad2deg(theta_pc), 'r--', 'LineWidth', 1.5)
+ylabel('Surface angle [deg]'), grid on, xline(250, '-', '0.5 N m load')
+legend('Reference', 'Board (PIL)', 'MATLAB only', 'Location', 'southeast')
+title('Processor-in-the-loop: P controller on the STM32F070RB')
+nexttile
+stairs(1e3*t, u, 'b', 'LineWidth', 1.5), hold on
+stairs(1e3*t, u_pc, 'r--', 'LineWidth', 1.5)
+ylabel('Motor voltage [V]'), xlabel('Simulated time [ms]'), grid on
+root = fileparts(fileparts(mfilename('fullpath')));
+exportgraphics(fig, fullfile(root, 'docs', 'images', 'pil_result.png'), 'Resolution', 110)
+close(fig)
+
+    function [theta, u] = simulate(controller)
+        x = zeros(3, 1);
+        theta = zeros(1, n);
+        u = zeros(1, n);
+        for k = 1:n
+            theta(k) = x(3);                                % sample
+            u(k) = controller(ref(k), theta(k));            % control step
+            x = Ad*x + Bd*[u(k); load_torque(k)];           % motor, 1 ms ahead
+        end
+    end
+end
+
+function report(id, ok, text)
+verdict = {'FAIL', 'PASS'};
+fprintf('[%s] %s: %s\n', verdict{ok + 1}, id, text)
+end
