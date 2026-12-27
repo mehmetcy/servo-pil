@@ -17,7 +17,7 @@ Status is for the PID controller with anti-windup that runs on the board. The lo
 | SRV-003 | Steady-state error shall not exceed 0.1° for a constant command under a constant load torque. *(Proposed)* | S, P | Pass: 0.03° measured 250 ms after the load (`run_pil`). The earlier P controller failed with 0.36° |
 | SRV-004 | The controller output shall never exceed ±12 V. | T, S, P | Pass (`test_control_limits`, `run_pil`) |
 | SRV-005 | The phase margin shall stay at or above 45° when each motor parameter varies by ±20%. *(Proposed)* | S | Pass: 59.1° with one parameter off at a time, including 1.5 ms delay (`pid_design`) |
-| SRV-006 | For the same input sequence, the difference between the board output and the PC reference output shall not exceed 0.01% of the voltage limit for float and 0.5% for Q15. *(Proposed)* | P | Float: pass, no difference in 500 steps (`run_pil`). Q15: open |
+| SRV-006 | For the same input sequence, the difference between the board output and the PC reference output shall not exceed 0.01% of the voltage limit for float and 0.5% for Q15. *(Proposed)* | P | Float: pass, no difference in 500 steps (`run_pil`). Q15 on the PC (`compare_q15`): 0.6 mV from the arithmetic; rounding the inputs adds a difference that grows with the length of the run, 30 mV in 500 steps and 105 mV (over the 60 mV limit) in 10,000 noisy steps. Q15 on the board: pass, 31 mV in the 500-step test (`run_pil`) |
 
 ## Timing and communication
 
@@ -25,7 +25,7 @@ Status is for the PID controller with anti-windup that runs on the board. The lo
 |---|---|---|---|
 | SRV-010 | The control tick shall run at 1 kHz ±0.5%. | H | `servo_link.py check` |
 | SRV-011 | The difference between the largest and smallest interrupt latency (jitter) shall not exceed 5 µs under UART traffic. *(Proposed)* | H | `servo_link.py check` |
-| SRV-012 | The tick interrupt shall take at most 500 µs and no period shall be missed. *(Proposed)* | H | `servo_link.py check`: 65 µs at most with the float PID inside, in 27,000 steps |
+| SRV-012 | The tick interrupt shall take at most 500 µs and no period shall be missed. *(Proposed)* | H | `servo_link.py check`: 66 µs at most with the float PID inside, 4.6 µs with the Q15 PID (`servo_link.py timing`) |
 | SRV-013 | A frame with a wrong CRC shall not be processed or answered, and shall be counted. | T, H | `test_single_bit_errors`, `servo_link.py check` |
 | SRV-014 | After a corrupted or truncated frame, the first valid frame that follows 20 ms of silence shall be accepted. | T, H | `test_truncated_frame`, `servo_link.py check` |
 | SRV-015 | The response to every valid request shall reach the PC within 50 ms. | H | `servo_link.py check` |
@@ -51,6 +51,7 @@ Status is for the PID controller with anti-windup that runs on the board. The lo
 | `0x03` RESET_STATS | empty | `0x83`, empty |
 | `0x04` CONTROL_STEP | reference f32, angle f32 [rad] | `0x84`, voltage f32 [V] |
 | `0x05` CONTROL_RESET | empty | `0x85`, empty; clears the controller state |
+| `0x06` CONTROL_Q15 | reference i16, angle i16 (32768 = 2 rad) | `0x86`, voltage i16 (32768 = 16 V) |
 | other | | `0xFF` NACK: request type, reason (1: unknown type, 2: bad length) |
 
 Status payload: `uptime_ms` u32, `latency_min` u16, `latency_max` u16, `exec_max` u16, `overruns` u16, `uart_errors` u16, `dropped` u16, `bad_frames` u16, `clock_source` u8 (1: HSE, 0: HSI), `version` u8. Times are in 48 MHz cycles.

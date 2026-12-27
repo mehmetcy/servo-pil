@@ -25,6 +25,14 @@ classdef ServoLink < handle
             u = typecast(obj.request(4, payload), 'single');
         end
 
+        function u = controlStepQ15(obj, ref, theta)
+            %CONTROLSTEPQ15 Same as controlStep, with the fixed-point controller.
+            %   Scaling as in src/control_q15.h: 2 rad and 16 V full scale.
+            counts = int16(round([ref, theta] / 2 * 32768));
+            u = typecast(obj.request(6, typecast(counts, 'uint8')), 'int16');
+            u = double(u) / 32768 * 16;
+        end
+
         function payload = request(obj, type, payload)
             obj.seq = mod(obj.seq + 1, 256);
             write(obj.port, ServoLink.encode(type, obj.seq, payload), 'uint8');

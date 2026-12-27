@@ -2,6 +2,7 @@
 
     python tools/servo_link.py status
     python tools/servo_link.py check       # SRV-010 ... SRV-016
+    python tools/servo_link.py timing      # float and Q15 control step in the interrupt
     python tools/servo_link.py selftest    # no board needed
 """
 import argparse
@@ -19,6 +20,7 @@ BAUD = 115200
 ST_VID = 0x0483
 
 PING, GET_STATUS, RESET_STATS, CONTROL_STEP, CONTROL_RESET = 0x01, 0x02, 0x03, 0x04, 0x05
+CONTROL_Q15 = 0x06
 RESPONSE_FLAG, NACK = 0x80, 0xFF
 
 STATUS_FORMAT = "<IHHHHHHHBB"
@@ -192,6 +194,50 @@ def check(link, seconds):
     return all(results)
 
 
+def to_q15(angle):
+    """Angle in rad to the board's Q15 format (full scale 2 rad)."""
+    return max(-32768, min(32767, round(angle * 16384)))
+
+
+def timing(link, seconds):
+    """Compare the interrupt time of the two controllers on the same angles."""
+    batch = 6  # requests on the way at once; the board can buffer 128 bytes
+
+    def measure(name, msg_type, make_payload, angles):
+        link.request(CONTROL_RESET)
+        link.request(RESET_STATS)
+        time.sleep(0.01)
+        rng = random.Random(1)
+        steps, start = 0, time.perf_counter()
+        while time.perf_counter() - start < seconds / 6:
+            link.port.write(b"".join(
+                encode(msg_type, i, make_payload(*angles(rng))) for i in range(batch)))
+            for i in range(batch):
+                reply = link.receive(0.5)
+                if reply is None or reply[:2] != (msg_type | RESPONSE_FLAG, i):
+                    raise LinkError(f"unexpected reply during {name}: {reply}")
+            steps += batch
+        s = link.status()
+        print(f"  {name:6s}{steps:6d} steps, ISR at most {cycles_to_us(s['exec_max']):6.2f} µs, "
+              f"missed periods {s['overruns']}, UART errors {s['uart_errors']}")
+        return s["exec_max"]
+
+    inputs = {
+        "zero": lambda rng: (0.0, 0.0),
+        "tracking 10 deg": lambda rng: (0.1745, 0.1745 + rng.gauss(0, 0.002)),
+        "random +/-0.5 rad": lambda rng: (rng.uniform(-0.5, 0.5), rng.uniform(-0.5, 0.5)),
+    }
+    worst = {"float": 0, "Q15": 0}
+    for title, angles in inputs.items():
+        print(title)
+        for name, msg_type, pack in (
+                ("float", CONTROL_STEP, lambda r, y: struct.pack("<2f", r, y)),
+                ("Q15", CONTROL_Q15, lambda r, y: struct.pack("<2h", to_q15(r), to_q15(y)))):
+            worst[name] = max(worst[name], measure(name, msg_type, pack, angles))
+    link.request(CONTROL_RESET)
+    print(f"Worst: float {cycles_to_us(worst['float']):.2f} µs, Q15 {cycles_to_us(worst['Q15']):.2f} µs")
+
+
 def selftest():
     # The same vector is checked in tests/test_main.c.
     assert binascii.crc_hqx(b"123456789", 0xFFFF) == 0x29B1
@@ -212,7 +258,7 @@ def find_port():
 
 def main():
     parser = argparse.ArgumentParser(description="Servo PIL board: link and tests")
-    parser.add_argument("command", choices=("status", "check", "selftest"))
+    parser.add_argument("command", choices=("status", "check", "timing", "selftest"))
     parser.add_argument("--port", help="e.g. COM9; default: find the ST-LINK")
     parser.add_argument("--seconds", type=float, default=10.0, help="duration of the timing measurement")
     args = parser.parse_args()
@@ -229,6 +275,9 @@ def main():
             link = Link(port)
             if args.command == "status":
                 print_status(link.status())
+                return 0
+            if args.command == "timing":
+                timing(link, args.seconds)
                 return 0
             return 0 if check(link, args.seconds) else 1
     except (LinkError, serial.SerialException) as exc:

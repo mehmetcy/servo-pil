@@ -1,10 +1,12 @@
 /* Unit tests that run on the PC. Requirement IDs: docs/requirements.md */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "app.h"
 #include "control.h"
+#include "control_q15.h"
 #include "crc16.h"
 #include "frame.h"
 #include "tick.h"
@@ -205,6 +207,7 @@ static void test_app_nack(void)
         {MSG_RESET_STATS, 1, NACK_BAD_LENGTH},
         {MSG_CONTROL_STEP, 7, NACK_BAD_LENGTH},
         {MSG_CONTROL_RESET, 1, NACK_BAD_LENGTH},
+        {MSG_CONTROL_Q15, 8, NACK_BAD_LENGTH},
     };
     app_status_t st = {0};
 
@@ -220,15 +223,22 @@ static void test_app_nack(void)
 
 /* Stand-ins for tick.c, which needs the board. */
 static control_t tick_control;
+static control_q15_t tick_control_q15;
 
 float tick_control_step(float ref, float measured)
 {
     return control_step(&tick_control, ref, measured);
 }
 
+int16_t tick_control_step_q15(int16_t ref, int16_t measured)
+{
+    return control_q15_step(&tick_control_q15, ref, measured);
+}
+
 void tick_control_reset(void)
 {
     tick_control = (control_t){0};
+    tick_control_q15 = (control_q15_t){0};
 }
 
 /* Output of the first step after a reset. */
@@ -347,6 +357,66 @@ static void test_app_control(void)
     CHECK(app_control_step(0.05F, 0.02F) == first_step(0.05F, 0.02F));
 }
 
+static void test_app_control_q15(void)
+{
+    app_status_t st = {0};
+    frame_t req = {.type = MSG_CONTROL_Q15, .seq = 7, .len = 4, .payload = {0xE8, 0x03, 0x18, 0xFC}};
+    frame_t resp;
+    control_q15_t c = {0};
+
+    app_control_reset();
+    CHECK(!app_handle(&req, &st, &resp)); /* 1000 and -1000 */
+    CHECK(resp.type == 0x86 && resp.seq == 7 && resp.len == 2);
+    CHECK((int16_t)(resp.payload[0] | (resp.payload[1] << 8)) == control_q15_step(&c, 1000, -1000));
+}
+
+static void test_q15_conversion(void)
+{
+    CHECK(q15_from_angle(1.0F) == 16384 && q15_from_angle(-1.0F) == -16384);
+    CHECK(q15_from_angle(5.0F) == INT16_MAX && q15_from_angle(-5.0F) == INT16_MIN);
+    CHECK(q15_to_volts(24576) == CONTROL_VMAX);
+}
+
+/* The sum is far above 16 bits here; a wrong order of limiting would flip the sign. */
+static void test_q15_limits(void)
+{
+    const int16_t angles[] = {INT16_MIN, -2860, 0, 2860, INT16_MAX};
+
+    for (size_t r = 0; r < 5; r++) {
+        for (size_t m = 0; m < 5; m++) {
+            control_q15_t c = {0};
+            int16_t expected = (r > m) ? 24576 : ((r < m) ? -24576 : 0);
+            CHECK(control_q15_step(&c, angles[r], angles[m]) == expected);
+        }
+    }
+}
+
+/* An error of one LSB must still integrate, equally in both directions. */
+static void test_q15_small_error(void)
+{
+    control_q15_t up = {0};
+    control_q15_t down = {0};
+    int16_t u = 0;
+    int16_t d = 0;
+
+    for (int i = 0; i < 10000; i++) {
+        u = control_q15_step(&up, 1, 0);
+        d = control_q15_step(&down, 0, 1);
+    }
+    CHECK(u == 394); /* 18.75 + 10000 * 0.0375 LSB */
+    CHECK(up.integral == -down.integral && abs(u + d) <= 1);
+}
+
+static void test_q15_anti_windup(void)
+{
+    control_q15_t c = {0};
+
+    for (int i = 0; i < 1000; i++) {
+        CHECK(control_q15_step(&c, 2860, 0) == 24576);
+    }
+    CHECK(c.integral == 0);
+}
+
 int main(void)
 {
     test_crc_reference();
@@ -367,6 +437,11 @@ int main(void)
     test_control_anti_windup();
     test_control_faulty_input();
     test_app_control();
+    test_app_control_q15();
+    test_q15_conversion();
+    test_q15_limits();
+    test_q15_small_error();
+    test_q15_anti_windup();
 
     printf("%d checks, %d failures\n", checks, failures);
     return (failures == 0) ? 0 : 1;

@@ -5,6 +5,7 @@
 #include "tick.h"
 
 #define CONTROL_REQUEST_SIZE 8U
+#define Q15_REQUEST_SIZE     4U
 
 _Static_assert(sizeof(float) == 4U, "float must be 32 bits");
 
@@ -56,6 +57,19 @@ static void put_control(const frame_t *req, frame_t *resp)
     resp->len = (uint8_t)sizeof u;
 }
 
+static void put_control_q15(const frame_t *req, frame_t *resp)
+{
+    int16_t ref;
+    int16_t measured;
+
+    (void)memcpy(&ref, &req->payload[0], sizeof ref);
+    (void)memcpy(&measured, &req->payload[2], sizeof measured);
+
+    int16_t u = tick_control_step_q15(ref, measured);
+    (void)memcpy(&resp->payload[0], &u, sizeof u);
+    resp->len = (uint8_t)sizeof u;
+}
+
 bool app_handle(const frame_t *req, const app_status_t *status, frame_t *resp)
 {
     bool reset_stats = false;
@@ -88,6 +102,13 @@ bool app_handle(const frame_t *req, const app_status_t *status, frame_t *resp)
     case MSG_CONTROL_STEP:
         if (req->len == CONTROL_REQUEST_SIZE) {
             put_control(req, resp);
+        } else {
+            put_nack(req, NACK_BAD_LENGTH, resp);
+        }
+        break;
+    case MSG_CONTROL_Q15:
+        if (req->len == Q15_REQUEST_SIZE) {
+            put_control_q15(req, resp);
         } else {
             put_nack(req, NACK_BAD_LENGTH, resp);
         }

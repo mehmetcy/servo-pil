@@ -6,7 +6,7 @@
 
 #include "frame.h"
 
-#define APP_VERSION       4U
+#define APP_VERSION       5U
 #define APP_STATUS_SIZE   20U
 
 #define MSG_PING          0x01U
@@ -14,6 +14,7 @@
 #define MSG_RESET_STATS   0x03U
 #define MSG_CONTROL_STEP  0x04U /* ref, angle [rad] -> voltage [V], float32 */
 #define MSG_CONTROL_RESET 0x05U /* clears the controller state */
+#define MSG_CONTROL_Q15   0x06U /* ref, angle -> voltage, int16, scaled as in control_q15.h */
 #define MSG_RESPONSE_FLAG 0x80U
 #define MSG_NACK          0xFFU
 

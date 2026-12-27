@@ -4,7 +4,7 @@ HOSTCC ?= gcc
 PYTHON ?= python
 OPENOCD ?= "$(subst \,/,$(USERPROFILE))/.platformio/packages/tool-openocd/bin/openocd"
 
-PORTABLE := src/crc16.c src/frame.c src/control.c src/app.c
+PORTABLE := src/crc16.c src/frame.c src/control.c src/control_q15.c src/app.c
 FW_SRC   := src/main.c src/board.c src/tick.c src/uart.c $(PORTABLE)
 STARTUP  := third_party/cmsis/startup_stm32f070xb.s
 LDSCRIPT := linker/stm32f070rb.ld
@@ -36,6 +36,8 @@ flash: build/servo.bin
 test:
 	$(HOSTCC) $(WARN) -O1 -Isrc tests/test_main.c $(PORTABLE) -o build/unit_tests.exe
 	./build/unit_tests.exe
+	$(HOSTCC) $(WARN) -O2 -Isrc tests/compare_q15.c src/control.c src/control_q15.c -lm -o build/compare_q15.exe
+	./build/compare_q15.exe
 	$(PYTHON) tools/servo_link.py selftest
 
 clean:

@@ -21,6 +21,7 @@ void tick_reset_stats(void); /* takes effect on the next tick */
 /* Runs one control step inside the next tick interrupt and waits for the result
  * (at most one period). Call only from the main loop. */
 float tick_control_step(float ref, float measured);
+int16_t tick_control_step_q15(int16_t ref, int16_t measured);
 void tick_control_reset(void); /* takes effect before the next control step */
 
 #endif

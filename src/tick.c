@@ -4,6 +4,7 @@
 
 #include "board.h"
 #include "control.h"
+#include "control_q15.h"
 #include "stm32f0xx.h"
 
 #define TICK_PERIOD_CYCLES (BOARD_CLOCK_HZ / TICK_HZ)
@@ -15,11 +16,16 @@ static volatile uint16_t exec_max;
 static volatile uint16_t overruns;
 static volatile bool reset_request;
 
-/* Mailbox: the main loop fills it and sets the flag, the interrupt clears the flag. */
+typedef enum { REQUEST_NONE, REQUEST_FLOAT, REQUEST_Q15 } request_t;
+
+/* Mailbox: the main loop fills it and sets the request, the interrupt clears it. */
 static volatile float control_ref;
 static volatile float control_measured;
 static volatile float control_output;
-static volatile bool control_request;
+static volatile int16_t q15_ref;
+static volatile int16_t q15_measured;
+static volatile int16_t q15_output;
+static volatile request_t control_request;
 static volatile bool control_reset_request;
 
 /*
@@ -29,6 +35,7 @@ static volatile bool control_reset_request;
 void TIM6_IRQHandler(void)
 {
     static control_t control;
+    static control_q15_t control_q15;
     uint16_t entry = (uint16_t)TIM6->CNT;
 
     TIM6->SR = ~TIM_SR_UIF;
@@ -50,11 +57,17 @@ void TIM6_IRQHandler(void)
 
     if (control_reset_request) {
         control = (control_t){0};
+        control_q15 = (control_q15_t){0};
         control_reset_request = false;
     }
-    if (control_request) {
+    if (control_request == REQUEST_FLOAT) {
         control_output = control_step(&control, control_ref, control_measured);
-        control_request = false;
+        control_request = REQUEST_NONE;
+    } else if (control_request == REQUEST_Q15) {
+        q15_output = control_q15_step(&control_q15, q15_ref, q15_measured);
+        control_request = REQUEST_NONE;
+    } else {
+        /* no step requested */
     }
 
     /* Read CNT first: if UIF is still 0 afterwards, the value belongs to this period. */
@@ -113,11 +126,22 @@ float tick_control_step(float ref, float measured)
 {
     control_ref = ref;
     control_measured = measured;
-    control_request = true;
-    while (control_request) {
+    control_request = REQUEST_FLOAT;
+    while (control_request != REQUEST_NONE) {
         /* the next tick answers */
     }
     return control_output;
+}
+
+int16_t tick_control_step_q15(int16_t ref, int16_t measured)
+{
+    q15_ref = ref;
+    q15_measured = measured;
+    control_request = REQUEST_Q15;
+    while (control_request != REQUEST_NONE) {
+        /* the next tick answers */
+    }
+    return q15_output;
 }
 
 void tick_control_reset(void)
