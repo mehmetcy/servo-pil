@@ -1,0 +1,233 @@
+/* Unit tests that run on the PC. Requirement IDs: docs/requirements.md */
+#include <stdio.h>
+#include <string.h>
+
+#include "app.h"
+#include "crc16.h"
+#include "frame.h"
+
+static int failures;
+static int checks;
+
+#define CHECK(cond)                                                   \
+    do {                                                              \
+        checks++;                                                     \
+        if (!(cond)) {                                                \
+            failures++;                                               \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);    \
+        }                                                             \
+    } while (0)
+
+static int feed(frame_parser_t *p, const uint8_t *data, size_t len, uint32_t now)
+{
+    int complete = 0;
+
+    for (size_t i = 0; i < len; i++) {
+        complete += frame_parser_push(p, data[i], now) ? 1 : 0;
+    }
+    return complete;
+}
+
+static frame_t make_frame(uint8_t type, uint8_t len)
+{
+    frame_t f = {.type = type, .seq = 7, .len = len};
+
+    for (uint8_t i = 0; i < len; i++) {
+        f.payload[i] = (uint8_t)(0xA0U + i); /* includes the SOF byte */
+    }
+    return f;
+}
+
+static void test_crc_reference(void)
+{
+    CHECK(crc16((const uint8_t *)"123456789", 9) == 0x29B1);
+    CHECK(crc16(NULL, 0) == 0xFFFF);
+}
+
+/* The same vector is checked by tools/servo_link.py selftest. */
+static void test_known_vector(void)
+{
+    const uint8_t expected[] = {0xA5, 0x02, 0x01, 0x07, 0x10, 0x20, 0xBA, 0x81};
+    frame_t f = {.type = MSG_PING, .seq = 7, .len = 2, .payload = {0x10, 0x20}};
+    uint8_t buf[FRAME_MAX_SIZE];
+
+    CHECK(frame_encode(&f, buf, sizeof buf) == sizeof expected);
+    CHECK(memcmp(buf, expected, sizeof expected) == 0);
+}
+
+static void test_round_trip_all_lengths(void)
+{
+    frame_parser_t p;
+    uint8_t buf[FRAME_MAX_SIZE];
+
+    frame_parser_init(&p);
+    for (uint8_t len = 0; len <= FRAME_MAX_PAYLOAD; len++) {
+        frame_t f = make_frame(MSG_PING, len);
+        size_t n = frame_encode(&f, buf, sizeof buf);
+
+        CHECK(n == (size_t)len + FRAME_OVERHEAD);
+        CHECK(feed(&p, buf, n, 0) == 1);
+        CHECK(p.frame.type == f.type && p.frame.seq == f.seq && p.frame.len == len);
+        CHECK(memcmp(p.frame.payload, f.payload, len) == 0);
+    }
+    CHECK(p.bad_frames == 0);
+}
+
+static void test_encode_limits(void)
+{
+    uint8_t buf[FRAME_MAX_SIZE];
+    frame_t f = make_frame(MSG_PING, 4);
+
+    CHECK(frame_encode(&f, buf, 9) == 0);
+    CHECK(frame_encode(&f, buf, 10) == 10);
+    f.len = FRAME_MAX_PAYLOAD + 1;
+    CHECK(frame_encode(&f, buf, sizeof buf) == 0);
+}
+
+/* SRV-013, SRV-014: every single-bit error is rejected, the next frame is accepted. */
+static void test_single_bit_errors(void)
+{
+    uint8_t good[FRAME_MAX_SIZE];
+    uint8_t bad[FRAME_MAX_SIZE];
+    frame_t f = make_frame(MSG_PING, 12);
+    size_t n = frame_encode(&f, good, sizeof good);
+
+    for (size_t bit = 0; bit < n * 8; bit++) {
+        frame_parser_t p;
+
+        frame_parser_init(&p);
+        memcpy(bad, good, n);
+        bad[bit / 8] ^= (uint8_t)(1U << (bit % 8));
+        CHECK(feed(&p, bad, n, 100) == 0);
+        frame_parser_poll(&p, 100 + FRAME_TIMEOUT_MS);
+        CHECK(p.bad_frames >= 1);
+        CHECK(feed(&p, good, n, 100 + FRAME_TIMEOUT_MS) == 1);
+    }
+}
+
+/* SRV-014 */
+static void test_truncated_frame(void)
+{
+    uint8_t buf[FRAME_MAX_SIZE];
+    frame_t f = make_frame(MSG_PING, 8);
+    size_t n = frame_encode(&f, buf, sizeof buf);
+
+    for (size_t cut = 1; cut < n; cut++) {
+        frame_parser_t p;
+
+        frame_parser_init(&p);
+        CHECK(feed(&p, buf, cut, 50) == 0);
+        CHECK(feed(&p, buf, n, 50 + FRAME_TIMEOUT_MS) == 1);
+        CHECK(p.bad_frames == 1);
+    }
+}
+
+static void test_timeout_edges(void)
+{
+    uint8_t buf[FRAME_MAX_SIZE];
+    frame_t f = make_frame(MSG_PING, 1);
+    size_t n = frame_encode(&f, buf, sizeof buf);
+    uint32_t start = UINT32_MAX - 5U; /* the millisecond counter wraps mid-frame */
+    frame_parser_t p;
+
+    frame_parser_init(&p);
+    CHECK(feed(&p, buf, 3, start) == 0);
+    frame_parser_poll(&p, start + FRAME_TIMEOUT_MS - 1U);
+    CHECK(p.bad_frames == 0);
+    CHECK(feed(&p, &buf[3], n - 3, start + FRAME_TIMEOUT_MS - 1U) == 1);
+
+    /* An idle line is not an error. */
+    frame_parser_poll(&p, start + 100000U);
+    CHECK(p.bad_frames == 0);
+}
+
+static void test_noise_and_bad_length(void)
+{
+    const uint8_t noise[] = {0x00, 0xFF, 0x13, 0x37};
+    const uint8_t bad_len[] = {FRAME_SOF, FRAME_MAX_PAYLOAD + 1};
+    uint8_t buf[FRAME_MAX_SIZE];
+    frame_t f = make_frame(MSG_PING, 3);
+    size_t n = frame_encode(&f, buf, sizeof buf);
+    frame_parser_t p;
+
+    frame_parser_init(&p);
+    CHECK(feed(&p, noise, sizeof noise, 0) == 0);
+    CHECK(p.bad_frames == 0);
+    CHECK(feed(&p, bad_len, sizeof bad_len, 0) == 0);
+    CHECK(p.bad_frames == 1);
+    CHECK(feed(&p, buf, n, 0) == 1);
+}
+
+static void test_app_ping(void)
+{
+    app_status_t st = {0};
+    frame_t req = make_frame(MSG_PING, FRAME_MAX_PAYLOAD);
+    frame_t resp;
+
+    CHECK(!app_handle(&req, &st, &resp));
+    CHECK(resp.type == 0x81 && resp.seq == 7 && resp.len == FRAME_MAX_PAYLOAD);
+    CHECK(memcmp(resp.payload, req.payload, FRAME_MAX_PAYLOAD) == 0);
+}
+
+static void test_app_status(void)
+{
+    const uint8_t expected[APP_STATUS_SIZE] = {
+        0x78, 0x56, 0x34, 0x12, 0x02, 0x01, 0x04, 0x03, 0x06, 0x05,
+        0x08, 0x07, 0x0A, 0x09, 0x0C, 0x0B, 0x0E, 0x0D, 0x01, APP_VERSION};
+    app_status_t st = {0x12345678, 0x0102, 0x0304, 0x0506, 0x0708, 0x090A, 0x0B0C, 0x0D0E, 1};
+    frame_t req = make_frame(MSG_GET_STATUS, 0);
+    frame_t resp;
+
+    CHECK(!app_handle(&req, &st, &resp));
+    CHECK(resp.type == 0x82 && resp.len == APP_STATUS_SIZE);
+    CHECK(memcmp(resp.payload, expected, sizeof expected) == 0);
+}
+
+static void test_app_reset(void)
+{
+    app_status_t st = {0};
+    frame_t req = make_frame(MSG_RESET_STATS, 0);
+    frame_t resp;
+
+    CHECK(app_handle(&req, &st, &resp));
+    CHECK(resp.type == 0x83 && resp.len == 0);
+}
+
+/* SRV-016 */
+static void test_app_nack(void)
+{
+    const uint8_t cases[][3] = {
+        {0x55, 0, NACK_UNKNOWN_TYPE},
+        {MSG_GET_STATUS, 1, NACK_BAD_LENGTH},
+        {MSG_RESET_STATS, 1, NACK_BAD_LENGTH},
+    };
+    app_status_t st = {0};
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        frame_t req = make_frame(cases[i][0], cases[i][1]);
+        frame_t resp;
+
+        CHECK(!app_handle(&req, &st, &resp));
+        CHECK(resp.type == MSG_NACK && resp.seq == 7 && resp.len == 2);
+        CHECK(resp.payload[0] == cases[i][0] && resp.payload[1] == cases[i][2]);
+    }
+}
+
+int main(void)
+{
+    test_crc_reference();
+    test_known_vector();
+    test_round_trip_all_lengths();
+    test_encode_limits();
+    test_single_bit_errors();
+    test_truncated_frame();
+    test_timeout_edges();
+    test_noise_and_bad_length();
+    test_app_ping();
+    test_app_status();
+    test_app_reset();
+    test_app_nack();
+
+    printf("%d checks, %d failures\n", checks, failures);
+    return (failures == 0) ? 0 : 1;
+}
