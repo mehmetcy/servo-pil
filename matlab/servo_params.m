@@ -16,6 +16,10 @@ p.J = J_rotor + J_surface / p.N^2;   % total inertia seen by the motor
 
 % Controller. Must match src/control.h; run_pil detects a mismatch.
 p.Vmax = 12;     % voltage limit [V]
-p.Kp   = 80;     % proportional gain [V/rad]
+p.Kp   = 150;    % proportional gain [V/rad]
+p.Ki   = 300;    % integral gain [V/(rad s)]
+p.Kd   = 1.2;    % derivative gain [V s/rad]
+p.Tf   = 2e-3;   % derivative filter time constant [s]
+p.anti_windup = true;   % switched off only for the comparison in pid_design
 p.Ts   = 1e-3;   % control period [s]
 end

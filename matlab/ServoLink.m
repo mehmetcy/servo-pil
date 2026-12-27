@@ -14,6 +14,11 @@ classdef ServoLink < handle
             flush(obj.port);
         end
 
+        function controlReset(obj)
+            %CONTROLRESET Clear the integral and derivative on the board.
+            obj.request(5, uint8([]));
+        end
+
         function u = controlStep(obj, ref, theta)
             %CONTROLSTEP Send angles [rad], get the motor voltage [V] back.
             payload = typecast(single([ref, theta]), 'uint8');

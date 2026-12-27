@@ -23,6 +23,7 @@ Processor-in-the-loop test of a servo controller: the controller runs on an STM3
 addpath matlab
 motor_analysis          % motor model and stability margins, no board needed
 build_simulink_model    % same motor in Simulink, saved as build/servo_motor.slx
+pid_design              % P, PI and PID compared in simulation, no board needed
 run_pil("COM10")        % closed loop with the board and a live plot, use your own port
 ```
 

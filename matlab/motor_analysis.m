@@ -1,4 +1,5 @@
-%MOTOR_ANALYSIS Analyze the servo motor and the P controller. No board needed.
+%MOTOR_ANALYSIS Analyze the servo motor and a plain P controller. No board needed.
+%   The PID that runs on the board is analyzed in pid_design.
 p = servo_params();
 [A, B] = servo_model(p);
 s = tf('s');
@@ -25,13 +26,14 @@ fprintf('Poles of V -> speed      : %s rad/s\n', mat2str(sort(pole(G_speed))', 4
 fprintf('tf vs state space        : %.1e relative difference\n', mismatch)
 
 %% Position loop: gain K/(s(tau_m s + 1)) with proportional control
+Kp    = 80;                                     % P-only baseline [V/rad]
 k_pos = gain / p.N;
-wn    = sqrt(p.Kp*k_pos / tau_m);
-zeta  = 1 / (2*sqrt(p.Kp*k_pos*tau_m));
+wn    = sqrt(Kp*k_pos / tau_m);
+zeta  = 1 / (2*sqrt(Kp*k_pos*tau_m));
 G_pos = G_speed / (p.N*s);
-[~, pm]       = margin(p.Kp*G_pos);
-[~, pm_delay] = margin(p.Kp*G_pos*exp(-1.5*p.Ts*s));   % half-period hold + one period
-fprintf('P loop, Kp = %g V/rad    : zeta %.2f, wn %.0f rad/s\n', p.Kp, zeta, wn)
+[~, pm]       = margin(Kp*G_pos);
+[~, pm_delay] = margin(Kp*G_pos*exp(-1.5*p.Ts*s));   % half-period hold + one period
+fprintf('P loop, Kp = %g V/rad    : zeta %.2f, wn %.0f rad/s\n', Kp, zeta, wn)
 fprintf('Phase margin             : %.1f deg, with 1.5 ms delay %.1f deg\n', pm, pm_delay)
 
 %% Each parameter +/-20 percent
@@ -48,7 +50,7 @@ for k = 1:numel(names)
         q.Ke = q.Kt;                    % the same physical constant in SI
         Gq = q.Kt / ((q.L*s + q.R)*(q.J*s + q.b) + q.Kt*q.Ke);
         plot(1e3*t, step(Gq, t), 'Color', [0.7 0.7 0.7])
-        [~, m] = margin(p.Kp*Gq/(q.N*s)*exp(-1.5*p.Ts*s));
+        [~, m] = margin(Kp*Gq/(q.N*s)*exp(-1.5*p.Ts*s));
         worst = min(worst, m);
     end
 end
@@ -65,8 +67,8 @@ xlabel('Time [ms]'), ylabel('Current [A]'), grid on
 
 nexttile([1 2])
 w = logspace(0, 4, 500);
-[mag, ph]   = bode(p.Kp*G_pos, w);
-[~, ph_del] = bode(p.Kp*G_pos*exp(-1.5*p.Ts*s), w);
+[mag, ph]   = bode(Kp*G_pos, w);
+[~, ph_del] = bode(Kp*G_pos*exp(-1.5*p.Ts*s), w);
 yyaxis left
 semilogx(w, 20*log10(squeeze(mag)), 'LineWidth', 1.5), ylabel('Magnitude [dB]')
 yyaxis right

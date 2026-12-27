@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-#include "control.h"
+#include "tick.h"
 
 #define CONTROL_REQUEST_SIZE 8U
 
@@ -51,7 +51,7 @@ static void put_control(const frame_t *req, frame_t *resp)
     (void)memcpy(&ref, &req->payload[0], sizeof ref);
     (void)memcpy(&measured, &req->payload[4], sizeof measured);
 
-    float u = control_step(ref, measured);
+    float u = tick_control_step(ref, measured);
     (void)memcpy(&resp->payload[0], &u, sizeof u);
     resp->len = (uint8_t)sizeof u;
 }
@@ -88,6 +88,13 @@ bool app_handle(const frame_t *req, const app_status_t *status, frame_t *resp)
     case MSG_CONTROL_STEP:
         if (req->len == CONTROL_REQUEST_SIZE) {
             put_control(req, resp);
+        } else {
+            put_nack(req, NACK_BAD_LENGTH, resp);
+        }
+        break;
+    case MSG_CONTROL_RESET:
+        if (req->len == 0U) {
+            tick_control_reset();
         } else {
             put_nack(req, NACK_BAD_LENGTH, resp);
         }

@@ -2,21 +2,21 @@
 
 System: a DC motor servo that drives a UAV control surface. The controller runs on an STM32F070RB and the motor model runs on a PC (PIL).
 
-Version 0.2. Numbers marked **Proposed** still need an engineering decision. The motor parameters in `matlab/servo_params.m` are assumptions, not measurements.
+Version 0.3. Numbers marked **Proposed** still need an engineering decision. The motor parameters in `matlab/servo_params.m` are assumptions, not measurements.
 
 Verification methods: **T** unit test (PC), **H** board test, **S** simulation, **P** PIL test.
 
 ## Control performance
 
-Status is for the current proportional (P) controller. The load torque in PIL is 0.5 N·m at the surface.
+Status is for the PID controller with anti-windup that runs on the board. The load torque in PIL is 0.5 N·m at the surface.
 
 | ID | Requirement | Method | Status |
 |---|---|---|---|
-| SRV-001 | Overshoot shall not exceed 5% for a 10° step command. | S, P | Pass with P: 2.9% (`run_pil`) |
-| SRV-002 | The output shall settle within ±2% of a 10° step command in at most 0.2 s. | S, P | Pass with P: 96 ms (`run_pil`) |
-| SRV-003 | Steady-state error shall not exceed 0.1° for a constant command under a constant load torque. *(Proposed)* | S, P | **Fail with P: 0.36°** (`run_pil`); needs integral action |
+| SRV-001 | Overshoot shall not exceed 5% for a 10° step command. | S, P | Pass: 1.9% (`run_pil`) |
+| SRV-002 | The output shall settle within ±2% of a 10° step command in at most 0.2 s. | S, P | Pass: 60 ms (`run_pil`) |
+| SRV-003 | Steady-state error shall not exceed 0.1° for a constant command under a constant load torque. *(Proposed)* | S, P | Pass: 0.03° measured 250 ms after the load (`run_pil`). The earlier P controller failed with 0.36° |
 | SRV-004 | The controller output shall never exceed ±12 V. | T, S, P | Pass (`test_control_limits`, `run_pil`) |
-| SRV-005 | The phase margin shall stay at or above 45° when each motor parameter varies by ±20%. *(Proposed)* | S | Pass with P: 51.7° including 1.5 ms delay (`motor_analysis`) |
+| SRV-005 | The phase margin shall stay at or above 45° when each motor parameter varies by ±20%. *(Proposed)* | S | Pass: 59.1° with one parameter off at a time, including 1.5 ms delay (`pid_design`) |
 | SRV-006 | For the same input sequence, the difference between the board output and the PC reference output shall not exceed 0.01% of the voltage limit for float and 0.5% for Q15. *(Proposed)* | P | Float: pass, no difference in 500 steps (`run_pil`). Q15: open |
 
 ## Timing and communication
@@ -25,7 +25,7 @@ Status is for the current proportional (P) controller. The load torque in PIL is
 |---|---|---|---|
 | SRV-010 | The control tick shall run at 1 kHz ±0.5%. | H | `servo_link.py check` |
 | SRV-011 | The difference between the largest and smallest interrupt latency (jitter) shall not exceed 5 µs under UART traffic. *(Proposed)* | H | `servo_link.py check` |
-| SRV-012 | The tick interrupt shall take at most 500 µs and no period shall be missed. *(Proposed)* | H | `servo_link.py check` |
+| SRV-012 | The tick interrupt shall take at most 500 µs and no period shall be missed. *(Proposed)* | H | `servo_link.py check`: 65 µs at most with the float PID inside, in 27,000 steps |
 | SRV-013 | A frame with a wrong CRC shall not be processed or answered, and shall be counted. | T, H | `test_single_bit_errors`, `servo_link.py check` |
 | SRV-014 | After a corrupted or truncated frame, the first valid frame that follows 20 ms of silence shall be accepted. | T, H | `test_truncated_frame`, `servo_link.py check` |
 | SRV-015 | The response to every valid request shall reach the PC within 50 ms. | H | `servo_link.py check` |
@@ -50,10 +50,13 @@ Status is for the current proportional (P) controller. The load torque in PIL is
 | `0x02` GET_STATUS | empty | `0x82`, 20-byte status |
 | `0x03` RESET_STATS | empty | `0x83`, empty |
 | `0x04` CONTROL_STEP | reference f32, angle f32 [rad] | `0x84`, voltage f32 [V] |
+| `0x05` CONTROL_RESET | empty | `0x85`, empty; clears the controller state |
 | other | | `0xFF` NACK: request type, reason (1: unknown type, 2: bad length) |
 
 Status payload: `uptime_ms` u32, `latency_min` u16, `latency_max` u16, `exec_max` u16, `overruns` u16, `uart_errors` u16, `dropped` u16, `bad_frames` u16, `clock_source` u8 (1: HSE, 0: HSI), `version` u8. Times are in 48 MHz cycles.
 
 ## Real time and PIL
 
-In PIL the board and the PC advance in lockstep: the PC sends a measurement, the board computes one control step and replies. Each step is 1 ms of **simulated** time but takes longer in reality because of UART and USB. PIL therefore shows numerical equivalence, while meeting the 1 kHz deadline is shown separately by SRV-010, 011 and 012.
+In PIL the board and the PC advance in lockstep: the PC sends a measurement, the board computes one control step and replies. Each step is 1 ms of **simulated** time but takes longer in reality because of UART and USB. PIL therefore shows numerical equivalence, while meeting the 1 kHz deadline is shown separately by SRV-010, 011 and 012. The control step runs inside the 1 kHz tick interrupt, in the first tick after its request arrives, so SRV-012 covers it.
+
+The interrupt time is a measured maximum, not a proven worst case. It also has a tighter practical limit than SRV-012: the UART interrupt has to wait for the tick, and a received byte is lost after about 87 µs (one byte at 115200 baud).

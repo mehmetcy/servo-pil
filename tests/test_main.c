@@ -7,6 +7,7 @@
 #include "control.h"
 #include "crc16.h"
 #include "frame.h"
+#include "tick.h"
 
 static int failures;
 static int checks;
@@ -203,6 +204,7 @@ static void test_app_nack(void)
         {MSG_GET_STATUS, 1, NACK_BAD_LENGTH},
         {MSG_RESET_STATS, 1, NACK_BAD_LENGTH},
         {MSG_CONTROL_STEP, 7, NACK_BAD_LENGTH},
+        {MSG_CONTROL_RESET, 1, NACK_BAD_LENGTH},
     };
     app_status_t st = {0};
 
@@ -216,22 +218,101 @@ static void test_app_nack(void)
     }
 }
 
+/* Stand-ins for tick.c, which needs the board. */
+static control_t tick_control;
+
+float tick_control_step(float ref, float measured)
+{
+    return control_step(&tick_control, ref, measured);
+}
+
+void tick_control_reset(void)
+{
+    tick_control = (control_t){0};
+}
+
+/* Output of the first step after a reset. */
+static float first_step(float ref, float measured)
+{
+    control_t c = {0};
+    return control_step(&c, ref, measured);
+}
+
+static bool near(float a, float b)
+{
+    return fabsf(a - b) < 1e-3F;
+}
+
 /* SRV-004 */
 static void test_control_limits(void)
 {
-    CHECK(control_step(0.1F, 0.0F) == CONTROL_KP * 0.1F);
-    CHECK(control_step(0.0F, 0.1F) == CONTROL_KP * -0.1F);
-    CHECK(control_step(1.0F, 0.0F) == CONTROL_VMAX);
-    CHECK(control_step(0.0F, 1.0F) == -CONTROL_VMAX);
-    CHECK(control_step(INFINITY, 0.0F) == CONTROL_VMAX);
-    CHECK(control_step(0.0F, INFINITY) == -CONTROL_VMAX);
-    CHECK(control_step(NAN, 0.0F) == 0.0F);
-    CHECK(control_step(INFINITY, INFINITY) == 0.0F);
+    CHECK(near(first_step(0.05F, 0.0F), (CONTROL_KP + CONTROL_KI * CONTROL_TS) * 0.05F));
+    CHECK(near(first_step(0.0F, 0.05F), (CONTROL_KP + CONTROL_KI * CONTROL_TS) * -0.05F));
+    CHECK(first_step(1.0F, 0.0F) == CONTROL_VMAX);
+    CHECK(first_step(0.0F, 1.0F) == -CONTROL_VMAX);
+    CHECK(first_step(0.05F, 0.05F) == 0.0F); /* no kick from a nonzero start angle */
 }
 
-static void test_app_control_step(void)
+static void test_control_integral(void)
 {
-    const float in[2] = {0.05F, 0.02F};
+    control_t c = {0};
+    float u = 0.0F;
+
+    for (int i = 0; i < 100; i++) {
+        u = control_step(&c, 0.01F, 0.0F);
+    }
+    CHECK(near(u, (CONTROL_KP * 0.01F) + (CONTROL_KI * 0.01F * 0.1F)));
+    u = control_step(&c, 0.0F, 0.0F);
+    CHECK(near(u, CONTROL_KI * 0.01F * 0.1F)); /* kept after the error is gone */
+}
+
+static void test_control_derivative(void)
+{
+    control_t c = {0};
+    float u = 0.0F;
+
+    for (int i = 0; i < 100; i++) { /* the reference follows, so only D acts */
+        float angle = 0.001F * (float)i;
+        u = control_step(&c, angle, angle);
+    }
+    CHECK(near(u, -CONTROL_KD * 1.0F)); /* 1 rad/s */
+}
+
+static void test_control_anti_windup(void)
+{
+    const float side[2] = {1.0F, -1.0F};
+
+    for (int k = 0; k < 2; k++) {
+        control_t c = {0};
+        for (int i = 0; i < 1000; i++) { /* jammed for 1 s */
+            CHECK(control_step(&c, side[k] * 0.1745F, 0.0F) == side[k] * CONTROL_VMAX);
+        }
+        CHECK(c.integral == 0.0F);
+        /* must still integrate in the direction that leaves the limit */
+        c.integral = side[k] * 20.0F;
+        (void)control_step(&c, side[k] * -0.01F, 0.0F);
+        CHECK(fabsf(c.integral) < 20.0F);
+    }
+}
+
+static void test_control_faulty_input(void)
+{
+    const float bad[] = {NAN, INFINITY, -INFINITY, 1e38F, -10.1F};
+    control_t c = {0};
+
+    (void)control_step(&c, 0.05F, 0.01F);
+    control_t before = c;
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        CHECK(control_step(&c, bad[i], 0.0F) == 0.0F);
+        CHECK(control_step(&c, 0.0F, bad[i]) == 0.0F);
+        CHECK(c.integral == before.integral && c.derivative == before.derivative &&
+              c.previous == before.previous);
+    }
+}
+
+static float app_control_step(float ref, float measured)
+{
+    const float in[2] = {ref, measured};
     app_status_t st = {0};
     frame_t req = make_frame(MSG_CONTROL_STEP, 8);
     frame_t resp;
@@ -239,9 +320,31 @@ static void test_app_control_step(void)
 
     memcpy(req.payload, in, sizeof in);
     CHECK(!app_handle(&req, &st, &resp));
-    CHECK(resp.type == 0x84 && resp.len == 4);
+    CHECK(resp.type == (MSG_CONTROL_STEP | MSG_RESPONSE_FLAG) && resp.len == 4);
     memcpy(&u, resp.payload, sizeof u);
-    CHECK(u == control_step(in[0], in[1]));
+    return u;
+}
+
+static void app_control_reset(void)
+{
+    app_status_t st = {0};
+    frame_t req = make_frame(MSG_CONTROL_RESET, 0);
+    frame_t resp;
+
+    CHECK(!app_handle(&req, &st, &resp));
+    CHECK(resp.type == (MSG_CONTROL_RESET | MSG_RESPONSE_FLAG) && resp.len == 0);
+}
+
+static void test_app_control(void)
+{
+    control_t c = {0};
+
+    app_control_reset();
+    for (int i = 0; i < 5; i++) { /* the state is kept between messages */
+        CHECK(app_control_step(0.05F, 0.02F) == control_step(&c, 0.05F, 0.02F));
+    }
+    app_control_reset();
+    CHECK(app_control_step(0.05F, 0.02F) == first_step(0.05F, 0.02F));
 }
 
 int main(void)
@@ -259,7 +362,11 @@ int main(void)
     test_app_reset();
     test_app_nack();
     test_control_limits();
-    test_app_control_step();
+    test_control_integral();
+    test_control_derivative();
+    test_control_anti_windup();
+    test_control_faulty_input();
+    test_app_control();
 
     printf("%d checks, %d failures\n", checks, failures);
     return (failures == 0) ? 0 : 1;

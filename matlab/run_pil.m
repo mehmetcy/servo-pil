@@ -15,11 +15,13 @@ ref  = deg2rad(10) * (t >= 0.01);
 load_torque = 0.5 * (t >= 0.25);         % at the surface [N*m]
 
 link = ServoLink(portName);
+link.controlReset();
+pc_state = [];
 show = live_plot(t, ref, p.Vmax);
 tic
 [theta, u] = simulate(@(r, y) link.controlStep(r, y), show);
 elapsed = toc;
-[theta_pc, u_pc] = simulate(@(r, y) controller_step(r, y, p), @(varargin) []);
+[theta_pc, u_pc] = simulate(@pc_step, @(varargin) []);
 
 %% Results
 deg    = rad2deg(theta);
@@ -43,7 +45,7 @@ nexttile
 plot(1e3*t, rad2deg(ref), 'k:', 1e3*t, deg, 'b', 1e3*t, rad2deg(theta_pc), 'r--', 'LineWidth', 1.5)
 ylabel('Surface angle [deg]'), grid on, xline(250, '-', '0.5 N m load')
 legend('Reference', 'Board (PIL)', 'MATLAB only', 'Location', 'southeast')
-title('Processor-in-the-loop: P controller on the STM32F070RB')
+title('Processor-in-the-loop: PID controller on the STM32F070RB')
 nexttile
 stairs(1e3*t, u, 'b', 'LineWidth', 1.5), hold on
 stairs(1e3*t, u_pc, 'r--', 'LineWidth', 1.5)
@@ -51,6 +53,10 @@ ylabel('Motor voltage [V]'), xlabel('Simulated time [ms]'), grid on
 root = fileparts(fileparts(mfilename('fullpath')));
 exportgraphics(fig, fullfile(root, 'docs', 'images', 'pil_result.png'), 'Resolution', 110)
 close(fig)
+
+    function u = pc_step(r, y)
+        [u, pc_state] = controller_step(r, y, pc_state, p);
+    end
 
     function [theta, u] = simulate(controller, show)
         x = zeros(3, 1);

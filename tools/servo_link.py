@@ -7,6 +7,7 @@
 import argparse
 import binascii
 import os
+import random
 import struct
 import sys
 import time
@@ -17,7 +18,7 @@ CLOCK_HZ = 48_000_000
 BAUD = 115200
 ST_VID = 0x0483
 
-PING, GET_STATUS, RESET_STATS = 0x01, 0x02, 0x03
+PING, GET_STATUS, RESET_STATS, CONTROL_STEP, CONTROL_RESET = 0x01, 0x02, 0x03, 0x04, 0x05
 RESPONSE_FLAG, NACK = 0x80, 0xFF
 
 STATUS_FORMAT = "<IHHHHHHHBB"
@@ -121,7 +122,9 @@ def check(link, seconds):
     link.request(RESET_STATS)
     time.sleep(0.01)
 
-    # Measure timing under continuous traffic.
+    # Measure timing under continuous traffic. The control steps run inside the
+    # tick interrupt; software floating point makes their time depend on the data.
+    rng = random.Random(1)
     t0 = time.perf_counter()
     first = link.status()
     t1 = time.perf_counter()
@@ -131,7 +134,9 @@ def check(link, seconds):
         data, elapsed = link.request(PING, payload)
         pings += 1
         mismatches += data != payload
-        slowest = max(slowest, elapsed)
+        angles = [rng.uniform(-1, 1) * 10 ** rng.uniform(-6, 0) for _ in range(2)]
+        _, elapsed_step = link.request(CONTROL_STEP, struct.pack("<2f", *angles))
+        slowest = max(slowest, elapsed, elapsed_step)
     t2 = time.perf_counter()
     last = link.status()
     t3 = time.perf_counter()
@@ -144,9 +149,11 @@ def check(link, seconds):
     jitter = cycles_to_us(last["latency_max"] - last["latency_min"])
     report("SRV-011", jitter <= 5.0, f"jitter {jitter:.2f} µs")
     report("SRV-012", cycles_to_us(last["exec_max"]) <= 500 and last["overruns"] == 0,
-           f"ISR time {cycles_to_us(last['exec_max']):.2f} µs, missed periods {last['overruns']}")
+           f"ISR time {cycles_to_us(last['exec_max']):.2f} µs, missed periods {last['overruns']}, {pings} control steps")
     report("SRV-015", mismatches == 0 and slowest <= 0.05,
-           f"{pings} PING, slowest reply {slowest * 1000:.1f} ms, wrong payloads {mismatches}")
+           f"{2 * pings} requests, slowest reply {slowest * 1000:.1f} ms, wrong payloads {mismatches}")
+
+    link.request(CONTROL_RESET)
 
     # Frames with a bad CRC must be counted and never answered.
     count, answered = 20, 0

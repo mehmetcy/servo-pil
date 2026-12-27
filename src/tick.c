@@ -3,6 +3,7 @@
 #include <stdbool.h>
 
 #include "board.h"
+#include "control.h"
 #include "stm32f0xx.h"
 
 #define TICK_PERIOD_CYCLES (BOARD_CLOCK_HZ / TICK_HZ)
@@ -14,12 +15,20 @@ static volatile uint16_t exec_max;
 static volatile uint16_t overruns;
 static volatile bool reset_request;
 
+/* Mailbox: the main loop fills it and sets the flag, the interrupt clears the flag. */
+static volatile float control_ref;
+static volatile float control_measured;
+static volatile float control_output;
+static volatile bool control_request;
+static volatile bool control_reset_request;
+
 /*
  * TIM6 restarts from zero every period and counts at CPU speed, so CNT read on
  * entry is the interrupt latency itself. No separate measurement timer is needed.
  */
 void TIM6_IRQHandler(void)
 {
+    static control_t control;
     uint16_t entry = (uint16_t)TIM6->CNT;
 
     TIM6->SR = ~TIM_SR_UIF;
@@ -39,7 +48,14 @@ void TIM6_IRQHandler(void)
     }
     ms = ms + 1U;
 
-    /* The control step goes here. */
+    if (control_reset_request) {
+        control = (control_t){0};
+        control_reset_request = false;
+    }
+    if (control_request) {
+        control_output = control_step(&control, control_ref, control_measured);
+        control_request = false;
+    }
 
     /* Read CNT first: if UIF is still 0 afterwards, the value belongs to this period. */
     uint16_t exit = (uint16_t)TIM6->CNT;
@@ -91,4 +107,20 @@ tick_stats_t tick_get_stats(void)
 void tick_reset_stats(void)
 {
     reset_request = true;
+}
+
+float tick_control_step(float ref, float measured)
+{
+    control_ref = ref;
+    control_measured = measured;
+    control_request = true;
+    while (control_request) {
+        /* the next tick answers */
+    }
+    return control_output;
+}
+
+void tick_control_reset(void)
+{
+    control_reset_request = true;
 }
