@@ -2,6 +2,8 @@ function run_pil(portName)
 %RUN_PIL Close the loop: motor model in MATLAB, controller on the board.
 %   run_pil("COM10") applies a 10 degree step and then a load torque, and
 %   compares the board with the same loop computed entirely in MATLAB.
+%   A window shows the angle and voltage while the test runs. Closing it
+%   does not stop the test.
 
 assert(ServoLink.crc16(uint8('123456789')) == 0x29B1)
 
@@ -13,10 +15,11 @@ ref  = deg2rad(10) * (t >= 0.01);
 load_torque = 0.5 * (t >= 0.25);         % at the surface [N*m]
 
 link = ServoLink(portName);
+show = live_plot(t, ref, p.Vmax);
 tic
-[theta, u] = simulate(@(r, y) link.controlStep(r, y));
+[theta, u] = simulate(@(r, y) link.controlStep(r, y), show);
 elapsed = toc;
-[theta_pc, u_pc] = simulate(@(r, y) controller_step(r, y, p));
+[theta_pc, u_pc] = simulate(@(r, y) controller_step(r, y, p), @(varargin) []);
 
 %% Results
 deg    = rad2deg(theta);
@@ -49,7 +52,7 @@ root = fileparts(fileparts(mfilename('fullpath')));
 exportgraphics(fig, fullfile(root, 'docs', 'images', 'pil_result.png'), 'Resolution', 110)
 close(fig)
 
-    function [theta, u] = simulate(controller)
+    function [theta, u] = simulate(controller, show)
         x = zeros(3, 1);
         theta = zeros(1, n);
         u = zeros(1, n);
@@ -57,7 +60,31 @@ close(fig)
             theta(k) = x(3);                                % sample
             u(k) = controller(ref(k), theta(k));            % control step
             x = Ad*x + Bd*[u(k); load_torque(k)];           % motor, 1 ms ahead
+            show(t(k), theta(k), u(k));
         end
+    end
+end
+
+function show = live_plot(t, ref, Vmax)
+% Open the live window and return the function that adds one point to it.
+fig = figure('Name', 'Servo PIL - live', 'NumberTitle', 'off');
+tiledlayout(fig, 2, 1)
+nexttile
+plot(1e3*t, rad2deg(ref), 'k:', 'LineWidth', 1.5)
+angle_line = animatedline('Color', 'b', 'LineWidth', 1.5);
+ylabel('Surface angle [deg]'), grid on, axis([0 1e3*t(end) 0 12])
+legend('Reference', 'Board', 'Location', 'southeast')
+nexttile
+voltage_line = animatedline('Color', 'b', 'LineWidth', 1.5);
+ylabel('Motor voltage [V]'), xlabel('Simulated time [ms]'), grid on
+axis([0 1e3*t(end) -1.1*Vmax 1.1*Vmax])
+show = @add_point;
+
+    function add_point(time, theta, u)
+        if ~isvalid(fig), return, end
+        addpoints(angle_line, 1e3*time, rad2deg(theta))
+        addpoints(voltage_line, 1e3*time, u)
+        drawnow limitrate                               % at most 20 updates/s
     end
 end
 
